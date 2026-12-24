@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * GMSL2 overlay for Jetson Orin Nano devkit (p3768-0000 + p3767-0005), Jetson Linux R36.5
+ *
+ *   CAM1 connector (J21): CAM I2C (i2c@3180000) -> cam_i2cmux/i2c@1 -> MAX96724 @0x27
+ *     link 0 only -> MAX96717 (power-up addr 0x40) -> IMX477 @0x1a (2-lane, RAW10 + embedded data)
+ *   MAX96724 PHY1 (CSI 2-lane) -> NVCSI serial_c (port-index 2), VC 0
+ *
+ * Derived from the working 4x IMX219 overlay (same SerDes topology / pipe config).
+ * Requires: maxim-gmsl-r36 drivers (i2c-atr, max_serdes_all, max96724, max96717)
+ *           + NVIDIA nv_imx477.ko (compatible "ridgerun,imx477").
+ * SerDes channel ports: port@0 = sink (towards the sensor), port@1 = source (towards NVCSI).
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	overlay-name = "GMSL2 MAX96724 + 1x MAX96717 IMX477 (CAM1)";
+	jetson-header-name = "Jetson 24pin CSI Connector";
+	compatible = "nvidia,p3768-0000+p3767-0005-super", "nvidia,p3768-0000+p3767-0005",
+		     "nvidia,p3767-0005", "nvidia,tegra234";
+
+	fragment@0 {
+		target-path = "/";
+		__overlay__ {
+			cam_i2cmux {
+				compatible = "i2c-mux-gpio";
+				#address-cells = <0x01>;
+				#size-cells = <0x00>;
+				mux-gpios = <&gpio_aon 0x13 0x00>;
+				i2c-parent = <&cam_i2c>;
+
+				cam_mux_i2c1: i2c@1 {
+					reg = <0x01>;
+					#address-cells = <0x01>;
+					#size-cells = <0x00>;
+					clock-frequency = <100000>;
+					status = "okay";
+
+					max96724: gmsl-deserializer@27 {
+						#address-cells = <0x01>;
+						#size-cells = <0x00>;
+						compatible = "maxim,max96724";
+						reg = <0x27>;
+						i2c-alias-pool = <0x41>;
+
+						phy@1 {
+							reg = <0x01>;
+							maxim,alt2-mem-map8;
+						};
+
+						/* Video channel: link 0 -> PHY1 -> NVCSI channel 0 */
+						channel@0 {
+							reg = <0x00>;
+							label = "des_ch_0";
+							maxim,phy-id = <0x01>;
+							ports {
+								#address-cells = <0x01>;
+								#size-cells = <0x00>;
+								port@0 {
+									reg = <0x00>;
+									des_ch0_port0: endpoint {
+										remote-endpoint = <&ser0_ch0_port1>;
+									};
+								};
+								port@1 {
+									reg = <0x01>;
+									des_ch0_port1: endpoint {
+										remote-endpoint = <&csi_ch0_in>;
+										clock-lanes = <0x05>;
+										data-lanes = <0x01 0x02>;
+										link-frequencies = /bits/ 64 <1250000000>;
+									};
+								};
+							};
+						};
+
+						i2c-atr {
+							#address-cells = <0x01>;
+							#size-cells = <0x00>;
+
+							des_atr_i2c0: i2c@0 {
+								#address-cells = <0x01>;
+								#size-cells = <0x00>;
+								reg = <0x00>;
+
+								ser0: gmsl-serializer@40 {
+									#address-cells = <0x01>;
+									#size-cells = <0x00>;
+									compatible = "maxim,max96717";
+									reg = <0x40>;
+									gpio-controller;
+									#gpio-cells = <0x02>;
+									gpio-ranges = <&ser0 0x00 0x00 0x0b>;
+									i2c-alias-pool = <0x37>;
+
+									i2c-atr {
+										#address-cells = <0x01>;
+										#size-cells = <0x00>;
+
+										ser0_atr_i2c: i2c@0 {
+											#address-cells = <0x01>;
+											#size-cells = <0x00>;
+											/*
+											 * Cell 0: ATR channel (i2c-atr).
+											 * Cell 1 + clock-frequency: read by NVIDIA
+											 * sensor_common.c as the I2C controller base.
+											 */
+											reg = <0x00 0x3180000>;
+											clock-frequency = <100000>;
+
+											imx477_0: imx477@1a {
+												#address-cells = <0x01>;
+												#size-cells = <0x00>;
+												compatible = "ridgerun,imx477";
+												reg = <0x1a>;
+												devnode = "video0";
+												label = "cam_0";
+												reset-gpios = <&ser0 0x00 0x00>;
+												physical_w = "3.680";
+												physical_h = "2.760";
+												sensor_model = "imx477";
+												use_sensor_mode_id = "true";
+
+												/* IMX477_MODE_3840x2160 @30 */
+												mode0 {
+													mclk_khz = "24000";
+													num_lanes = "2";
+													tegra_sinterface = "serial_c";
+													lane_polarity = "0";
+													phy_mode = "DPHY";
+													discontinuous_clk = "no";
+													dpcm_enable = "false";
+													cil_settletime = "0";
+													active_w = "3840";
+													active_h = "2160";
+													mode_type = "bayer";
+													pixel_phase = "rggb";
+													csi_pixel_bit_depth = "10";
+													readout_orientation = "90";
+													line_length = "11200";
+													inherent_gain = "1";
+													mclk_multiplier = "35";
+													pix_clk_hz = "840000000";
+													gain_factor = "16";
+													framerate_factor = "1000000";
+													exposure_factor = "1000000";
+													min_gain_val = "16";
+													max_gain_val = "356";
+													step_gain_val = "1";
+													default_gain = "16";
+													min_hdr_ratio = "1";
+													max_hdr_ratio = "1";
+													min_framerate = "2000000";
+													max_framerate = "30000000";
+													step_framerate = "1";
+													default_framerate = "30000000";
+													min_exp_time = "13";
+													max_exp_time = "683709";
+													step_exp_time = "1";
+													default_exp_time = "2495";
+													embedded_metadata_height = "2";
+													vc_id = "0";
+													serdes_pix_clk_hz = "500000000";
+													serdes_link_freq = "1250000000";
+												};
+
+												/* IMX477_MODE_1920x1080 @60 */
+												mode1 {
+													mclk_khz = "24000";
+													num_lanes = "2";
+													tegra_sinterface = "serial_c";
+													lane_polarity = "0";
+													phy_mode = "DPHY";
+													discontinuous_clk = "no";
+													dpcm_enable = "false";
+													cil_settletime = "0";
+													active_w = "1920";
+													active_h = "1080";
+													mode_type = "bayer";
+													pixel_phase = "rggb";
+													csi_pixel_bit_depth = "10";
+													readout_orientation = "90";
+													line_length = "7000";
+													inherent_gain = "1";
+													mclk_multiplier = "35";
+													pix_clk_hz = "840000000";
+													gain_factor = "16";
+													framerate_factor = "1000000";
+													exposure_factor = "1000000";
+													min_gain_val = "16";
+													max_gain_val = "356";
+													step_gain_val = "1";
+													default_gain = "16";
+													min_hdr_ratio = "1";
+													max_hdr_ratio = "1";
+													min_framerate = "2000000";
+													max_framerate = "60000000";
+													step_framerate = "1";
+													default_framerate = "60000000";
+													min_exp_time = "13";
+													max_exp_time = "683709";
+													step_exp_time = "1";
+													default_exp_time = "2495";
+													embedded_metadata_height = "2";
+													vc_id = "0";
+													serdes_pix_clk_hz = "500000000";
+													serdes_link_freq = "1250000000";
+												};
+
+												ports {
+													#address-cells = <0x01>;
+													#size-cells = <0x00>;
+													port@0 {
+														reg = <0x00>;
+														imx477_0_out: endpoint {
+															port-index = <0x02>;
+															bus-width = <0x02>;
+															remote-endpoint = <&ser0_ch0_port0>;
+															data-lanes = <0x01 0x02>;
+															clock-lanes = <0x00>;
+															clock-noncontinuous;
+														};
+													};
+												};
+											};
+										};
+									};
+
+									pipe@0 {
+										reg = <0x00>;
+										maxim,stream-id = <0x00>;
+										maxim,dbl8;
+										maxim,soft-bpp = <0x0a>;
+										maxim,bpp = <0x10>;
+									};
+
+									/* Video */
+									channel@0 {
+										reg = <0x00>;
+										label = "ser_0_ch_0";
+										ports {
+											#address-cells = <0x01>;
+											#size-cells = <0x00>;
+											port@0 {
+												reg = <0x00>;
+												ser0_ch0_port0: endpoint {
+													remote-endpoint = <&imx477_0_out>;
+												};
+											};
+											port@1 {
+												reg = <0x01>;
+												ser0_ch0_port1: endpoint {
+													remote-endpoint = <&des_ch0_port0>;
+												};
+											};
+										};
+									};
+
+									/* Embedded data */
+									channel@1 {
+										reg = <0x01>;
+										label = "ser_0_ch_1";
+										maxim,embedded-data;
+										ports {
+											#address-cells = <0x01>;
+											#size-cells = <0x00>;
+											port@1 {
+												reg = <0x01>;
+												ser0_ch1_port1: endpoint {
+													remote-endpoint = <&des_ch4_port0>;
+												};
+											};
+										};
+									};
+
+									ser_0_mfp2_reset {
+										gpio-hog;
+										output-high;
+										gpios = <0x02 0x00>;
+										label = "ser_0_mfp2_reset";
+									};
+								};
+							};
+						};
+
+						/* Embedded-data channel for link 0 */
+						channel@4 {
+							reg = <0x04>;
+							label = "des_ch_4";
+							maxim,phy-id = <0x01>;
+							maxim,embedded-data;
+							ports {
+								#address-cells = <0x01>;
+								#size-cells = <0x00>;
+								port@0 {
+									reg = <0x00>;
+									des_ch4_port0: endpoint {
+										remote-endpoint = <&ser0_ch1_port1>;
+									};
+								};
+							};
+						};
+					};
+				};
+
+				cam_mux_i2c0: i2c@0 {
+					reg = <0x00>;
+					#address-cells = <0x01>;
+					#size-cells = <0x00>;
+				};
+			};
+
+			tegra-capture-vi {
+				compatible = "nvidia,tegra-camrtc-capture-vi";
+				num-channels = <0x01>;
+				ports {
+					#address-cells = <0x01>;
+					#size-cells = <0x00>;
+					port@0 {
+						reg = <0x00>;
+						vi_in0: endpoint {
+							vc-id = <0x00>;
+							port-index = <0x02>;
+							bus-width = <0x02>;
+							remote-endpoint = <&csi_ch0_out>;
+						};
+					};
+				};
+			};
+
+			tegra-camera-platform {
+				compatible = "nvidia, tegra-camera-platform";
+				num_csi_lanes = <0x02>;
+				max_lane_speed = <4000000>;
+				min_bits_per_pixel = <0x0a>;
+				vi_peak_byte_per_pixel = <0x02>;
+				vi_bw_margin_pct = <0x19>;
+				max_pixel_rate = <7500000>;
+				isp_peak_byte_per_pixel = <0x05>;
+				isp_bw_margin_pct = <0x19>;
+				modules {
+					module0 {
+						badge = "jakku_front_RBP194";
+						position = "front";
+						orientation = "1";
+						drivernode0 {
+							pcl_id = "v4l2_sensor";
+							devname = "cam_0";
+							proc-device-tree = "/proc/device-tree/cam_i2cmux/i2c@1/gmsl-deserializer@27/i2c-atr/i2c@0/gmsl-serializer@40/i2c-atr/i2c@0/imx477@1a";
+						};
+					};
+				};
+			};
+
+			bus@0 {
+				host1x@13e00000 {
+					nvcsi@15a00000 {
+						status = "okay";
+						num-channels = <0x01>;
+						#address-cells = <0x01>;
+						#size-cells = <0x00>;
+						channel@0 {
+							reg = <0x00>;
+							ports {
+								#address-cells = <0x01>;
+								#size-cells = <0x00>;
+								port@0 {
+									reg = <0x00>;
+									csi_ch0_in: endpoint {
+										remote-endpoint = <&des_ch0_port1>;
+										port-index = <0x02>;
+										bus-width = <0x02>;
+									};
+								};
+								port@1 {
+									reg = <0x01>;
+									csi_ch0_out: endpoint {
+										remote-endpoint = <&vi_in0>;
+									};
+								};
+							};
+						};
+					};
+				};
+			};
+		};
+	};
+};

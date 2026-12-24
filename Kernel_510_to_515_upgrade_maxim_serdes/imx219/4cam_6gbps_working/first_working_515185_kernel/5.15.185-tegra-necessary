@@ -1,0 +1,7 @@
+update .ko from /home/ji15/4cam_6gbps_working/first_working_515185_kernel
+
+/home/ji15/4cam_6gbps_working/v6/tegra-camera.ko to sudo cp tegra-camera.ko /lib/modules/5.15.185-tegra/updates/drivers/media/platform/tegra/camera/
+
+/home/jasminpoc/backups_gmsl/nithish/Kernel_515_upgrade/4cam_6gbps_working/CSI-Camera
+
+first_working_515185_kernel is the correct one and source 

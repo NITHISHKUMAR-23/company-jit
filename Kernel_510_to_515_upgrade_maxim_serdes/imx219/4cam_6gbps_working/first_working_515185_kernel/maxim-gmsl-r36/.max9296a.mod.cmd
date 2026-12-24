@@ -1,0 +1,1 @@
+cmd_/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max9296a.mod := printf '%s\n'   max9296a.o | awk '!x[$$0]++ { print("/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/"$$0) }' > /home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max9296a.mod

@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * One GMSL IMX219 camera (link A of MAX96724) on Jetson Orin Nano devkit CAM1 (J21).
+ * Sensor registers as "cam_0" (its DT label) with the tegracam label patch.
+ * Build on the Jetson:  dtc -@ -I dts -O dtb -o <name>.dtbo <name>.dts
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	overlay-name = "GMSL2 MAX96724 + 1x MAX96717 IMX219 (CAM1)";
+	jetson-header-name = "Jetson 24pin CSI Connector";
+	compatible = "nvidia,p3768-0000+p3767-0005-super", "nvidia,p3768-0000+p3767-0005",
+		     "nvidia,p3767-0005", "nvidia,tegra234";
+};
+
+/include/ "gmsl-max96724-imx219-1cam-cam1.dtsi"

@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * One IMX219 camera on GMSL link A of a MAX96724, Jetson Orin Nano devkit CAM1 (J21).
+ * Jetson Linux R36.5.0. Included by tegra234-p3767-camera-p3768-gmsl-max96724-imx219-1cam-cam1.dts.
+ *
+ * Data path (each arrow is one remote-endpoint pair, both directions):
+ *   imx219@10 port@0  ->  ser0 channel@0 port@0 (sink)
+ *   ser0 channel@0 port@1 (source)  ->  des channel@0 port@0 (sink)
+ *   des channel@0 port@1 (source)   ->  nvcsi channel@0 port@0
+ *   nvcsi channel@0 port@1          ->  tegra-capture-vi port@0  -> /dev/video0
+ * Embedded data (DT 0x12): ser0 channel@1 port@1 -> des channel@4 port@0
+ *
+ * Rules learned during bring-up:
+ *  - SerDes channels: port@0 = sink (towards the sensor), port@1 = source
+ *    (towards NVCSI). NVIDIA VI uses the port number as pad index and expects
+ *    sink pads first.
+ *  - The sensor's parent bus needs a 2-cell reg + clock-frequency
+ *    (NVIDIA sensor_common.c reads reg cell 1).
+ *  - serdes_pix_clk_hz in every mode makes NVCSI expect the deserializer's
+ *    2.5 Gbps/lane instead of the sensor's own rate.
+ *  - devname must equal the sensor's V4L2 subdevice name. With the tegracam
+ *    label patch that is the sensor's DT label (cam_<link>), fixed per link.
+ */
+
+/ {
+	fragment@0 {
+		target-path = "/";
+		__overlay__ {
+
+			/* ---------------- I2C: CAM I2C (i2c@3180000) behind a GPIO mux ---------------- */
+			cam_i2cmux {
+				compatible = "i2c-mux-gpio";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				mux-gpios = <&gpio_aon 19 0>;	/* AON GPIO CC.03 selects CAM0 (0) / CAM1 (1) */
+				i2c-parent = <&cam_i2c>;
+
+				i2c@1 {				/* CAM1 connector (J21) */
+					reg = <1>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					clock-frequency = <100000>;
+					status = "okay";
+
+					/* ------------------------ Deserializer ------------------------ */
+					max96724: gmsl-deserializer@27 {
+						compatible = "maxim,max96724";
+						reg = <0x27>;
+						#address-cells = <1>;
+						#size-cells = <0>;
+						/* Addresses handed to serializers (one per link). */
+						i2c-alias-pool = <0x41 0x42 0x43 0x44>;
+
+						/* CSI output PHY wired to the Jetson connector. */
+						phy@1 {
+							reg = <1>;
+							maxim,alt2-mem-map8;
+						};
+
+						/* Video channel for link A: VC 0 on PHY1. */
+						channel@0 {
+							reg = <0>;
+							label = "des_ch_0";	/* V4L2 subdev name */
+							maxim,phy-id = <1>;
+							ports {
+								#address-cells = <1>;
+								#size-cells = <0>;
+								port@0 {	/* sink: from serializer */
+									reg = <0>;
+									des_ch0_port0: endpoint {
+										remote-endpoint = <&ser0_ch0_port1>;
+									};
+								};
+								port@1 {	/* source: CSI to Jetson */
+									reg = <1>;
+									des_ch0_port1: endpoint {
+										remote-endpoint = <&csi_ch0_in>;
+										clock-lanes = <5>;
+										data-lanes = <1 2>;
+										/* D-PHY clock; 2 x 1250 MHz = 2.5 Gbps per lane */
+										link-frequencies = /bits/ 64 <1250000000>;
+									};
+								};
+							};
+						};
+
+						/* Embedded-data channel for link A (sensor metadata lines). */
+						channel@4 {
+							reg = <4>;
+							label = "des_ch_4";
+							maxim,phy-id = <1>;
+							maxim,embedded-data;
+							ports {
+								#address-cells = <1>;
+								#size-cells = <0>;
+								port@0 {
+									reg = <0>;
+									des_ch4_port0: endpoint {
+										remote-endpoint = <&ser0_ch1_port1>;
+									};
+								};
+							};
+						};
+
+						/* One I2C bus per GMSL link, created by the I2C ATR. */
+						i2c-atr {
+							#address-cells = <1>;
+							#size-cells = <0>;
+
+							i2c@0 {		/* GMSL link A */
+								reg = <0>;
+								#address-cells = <1>;
+								#size-cells = <0>;
+
+								/* ---------------- Serializer on link A ---------------- */
+								ser0: gmsl-serializer@40 {
+									compatible = "maxim,max96717";
+									reg = <0x40>;		/* power-up address */
+									#address-cells = <1>;
+									#size-cells = <0>;
+									gpio-controller;
+									#gpio-cells = <2>;
+									gpio-ranges = <&ser0 0 0 11>;
+									/* Alias for the sensor; unique per serializer
+									 * (0x37/0x38/0x39/0x3a for links A-D). */
+									i2c-alias-pool = <0x37>;
+
+									/* Video pipe: RAW10 carried as 16-bit, EMB8 doubled. */
+									pipe@0 {
+										reg = <0>;
+										maxim,stream-id = <0>;
+										maxim,dbl8;
+										maxim,soft-bpp = <10>;
+										maxim,bpp = <16>;
+									};
+
+									ser_0_mfp2_reset {
+										gpio-hog;
+										output-low;
+										gpios = <2 0>;
+										label = "ser_0_mfp2_reset";
+									};
+
+									/* Video channel: sensor CSI in, GMSL out. */
+									channel@0 {
+										reg = <0>;
+										label = "ser_0_ch_0";
+										ports {
+											#address-cells = <1>;
+											#size-cells = <0>;
+											port@0 {	/* sink: from sensor */
+												reg = <0>;
+												ser0_ch0_port0: endpoint {
+													remote-endpoint = <&imx219_0_out>;
+												};
+											};
+											port@1 {	/* source: to deserializer */
+												reg = <1>;
+												ser0_ch0_port1: endpoint {
+													remote-endpoint = <&des_ch0_port0>;
+												};
+											};
+										};
+									};
+
+									/* Embedded-data channel. */
+									channel@1 {
+										reg = <1>;
+										label = "ser_0_ch_1";
+										maxim,embedded-data;
+										ports {
+											#address-cells = <1>;
+											#size-cells = <0>;
+											port@1 {
+												reg = <1>;
+												ser0_ch1_port1: endpoint {
+													remote-endpoint = <&des_ch4_port0>;
+												};
+											};
+										};
+									};
+
+									/* Sensor I2C bus behind the serializer's own ATR. */
+									i2c-atr {
+										#address-cells = <1>;
+										#size-cells = <0>;
+
+										i2c@0 {
+											#address-cells = <1>;
+											#size-cells = <0>;
+											/* cell 0: ATR channel; cell 1: CAM I2C base
+											 * (read by NVIDIA sensor_common.c) */
+											reg = <0 0x3180000>;
+											clock-frequency = <100000>;
+
+											/* ------------------ Sensor ------------------ */
+											imx219_0: imx219@10 {
+												compatible = "sony,imx219";
+												reg = <0x10>;
+												#address-cells = <1>;
+												#size-cells = <0>;
+												label = "cam_0";
+												reset-gpios = <&ser0 0 0>;	/* serializer MFP0 */
+												physical_w = "3.680";
+												physical_h = "2.760";
+												sensor_model = "imx219";
+												use_sensor_mode_id = "true";
+
+												/*
+												 * One mode, matching the R35 one-mode imx219_mode_tbls.h.
+												 * For NVIDIA's 5 stock modes run
+												 * scripts/imx219_stock_modes.py on this file's .dts
+												 * AND use the stock R36 imx219_mode_tbls.h.
+												 */
+												mode0 {
+													/* --- link: keep for GMSL --- */
+													tegra_sinterface = "serial_c";	/* CAM1 = CSI brick C */
+													vc_id = "0";			/* = des dst VC for this link */
+													num_lanes = "2";
+													phy_mode = "DPHY";
+													discontinuous_clk = "no";	/* MAX96724 clock is continuous */
+													cil_settletime = "0";
+													lane_polarity = "0";		/* CAM1 = 0, CAM0 = 6 */
+													serdes_link_freq = "1250000000";
+													serdes_pix_clk_hz = "500000000";	/* 2.5e9 * 2 / 10 */
+													/* --- sensor / optics --- */
+													mclk_khz = "24000";
+													dpcm_enable = "false";
+													active_w = "1920";
+													active_h = "1080";
+													mode_type = "bayer";
+													pixel_phase = "rggb";
+													csi_pixel_bit_depth = "10";
+													readout_orientation = "90";
+													line_length = "3448";
+													inherent_gain = "1";
+													mclk_multiplier = "9.33";
+													pix_clk_hz = "182400000";
+													gain_factor = "16";
+													framerate_factor = "1000000";
+													exposure_factor = "1000000";
+													min_gain_val = "16";
+													max_gain_val = "170";
+													step_gain_val = "1";
+													default_gain = "16";
+													min_hdr_ratio = "1";
+													max_hdr_ratio = "1";
+													min_framerate = "2000000";
+													max_framerate = "30000000";
+													step_framerate = "1";
+													default_framerate = "30000000";
+													min_exp_time = "13";
+													max_exp_time = "683709";
+													step_exp_time = "1";
+													default_exp_time = "2495";
+													embedded_metadata_height = "2";
+												};
+
+												ports {
+													#address-cells = <1>;
+													#size-cells = <0>;
+													port@0 {
+														reg = <0>;
+														imx219_0_out: endpoint {
+															port-index = <2>;
+															bus-width = <2>;
+															data-lanes = <1 2>;
+															clock-lanes = <0>;
+															clock-noncontinuous;
+															remote-endpoint = <&ser0_ch0_port0>;
+														};
+													};
+												};
+											};
+										};
+									};
+								};
+							};
+						};
+					};
+				};
+			};
+
+			/* ---------------- VI: one capture channel -> /dev/video0 ---------------- */
+			tegra-capture-vi {
+				num-channels = <1>;
+				ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+					port@0 {
+						reg = <0>;
+						vi_in0: endpoint {
+							vc-id = <0>;		/* matches mode vc_id */
+							port-index = <2>;	/* CSI brick C */
+							bus-width = <2>;
+							remote-endpoint = <&csi_ch0_out>;
+						};
+					};
+				};
+			};
+
+			/* ---------------- Argus: module list and ISP tuning ---------------- */
+			tegra-camera-platform {
+				compatible = "nvidia, tegra-camera-platform";
+				num_csi_lanes = <2>;
+				max_lane_speed = <4000000>;
+				min_bits_per_pixel = <10>;
+				vi_peak_byte_per_pixel = <2>;
+				vi_bw_margin_pct = <25>;
+				max_pixel_rate = <240000>;
+				isp_peak_byte_per_pixel = <5>;
+				isp_bw_margin_pct = <25>;
+				modules {
+					module0 {
+						/* <board>_<position>_<part>; RBP194 = NVIDIA IMX219 ISP tuning */
+						badge = "jakku_topleft_RBP194";
+						position = "topleft";
+						orientation = "1";
+						drivernode0 {
+							pcl_id = "v4l2_sensor";
+							/* must equal the sensor subdev name in media-ctl -p (its label) */
+							devname = "cam_0";	/* = sensor label; needs the tegracam label patch */
+							proc-device-tree = "/proc/device-tree/cam_i2cmux/i2c@1/gmsl-deserializer@27/i2c-atr/i2c@0/gmsl-serializer@40/i2c-atr/i2c@0/imx219@10";
+						};
+					};
+				};
+			};
+
+			/* ---------------- NVCSI: one channel on brick C ---------------- */
+			bus@0 {
+				host1x@13e00000 {
+					nvcsi@15a00000 {
+						status = "okay";
+						num-channels = <1>;
+						#address-cells = <1>;
+						#size-cells = <0>;
+						channel@0 {
+							reg = <0>;
+							ports {
+								#address-cells = <1>;
+								#size-cells = <0>;
+								port@0 {
+									reg = <0>;
+									csi_ch0_in: endpoint {
+										port-index = <2>;
+										bus-width = <2>;
+										remote-endpoint = <&des_ch0_port1>;
+									};
+								};
+								port@1 {
+									reg = <1>;
+									csi_ch0_out: endpoint {
+										remote-endpoint = <&vi_in0>;
+									};
+								};
+							};
+						};
+					};
+				};
+			};
+		};
+	};
+};

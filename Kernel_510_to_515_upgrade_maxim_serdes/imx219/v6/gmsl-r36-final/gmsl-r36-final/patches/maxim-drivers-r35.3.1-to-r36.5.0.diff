@@ -1,0 +1,568 @@
+diff -ruN -x Makefile -x Kconfig -x README.md -x 'i2c-atr*' -x include orig/maxim-gmsl-r36/max96717.c gmsl-r36-final/drivers/maxim-gmsl-r36/max96717.c
+--- orig/maxim-gmsl-r36/max96717.c	2026-10-13 06:24:39.999571489 +0000
++++ gmsl-r36-final/drivers/maxim-gmsl-r36/max96717.c	2026-10-13 09:46:08.111006443 +0000
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/gpio/driver.h>
++#include <linux/string.h>
+ #include <linux/pinctrl/pinctrl.h>
+ #include <linux/pinctrl/pinmux.h>
+ #include <linux/pinctrl/pinconf.h>
+@@ -111,11 +112,26 @@
+ 	unsigned int i;
+ 	int ret;
+ 
++	struct i2c_client *client = priv->client;
++	/*
++	 * Behind the deserializer's I2C ATR, -ENXIO means no alias was mapped
++	 * for this serializer: nothing answered on its GMSL link at probe time
++	 * (camera not connected). Retrying cannot help, so give up at once.
++	 */
++	bool behind_atr = client && client->adapter &&
++			  strstr(client->adapter->name, "-atr-");
++
+ 	for (i = 0; i < 10; i++) {
+ 		ret = max96717_read(priv, 0x0);
+ 		if (ret >= 0)
+ 			return 0;
+ 
++		if (behind_atr && ret == -ENXIO) {
++			dev_info(priv->dev,
++				 "No serializer mapped on this GMSL link (not connected?)\n");
++			return -ENODEV;
++		}
++
+ 		msleep(100);
+ 
+ 		dev_err(priv->dev, "Retry %u waiting for serializer: %d\n", i, ret);
+diff -ruN -x Makefile -x Kconfig -x README.md -x 'i2c-atr*' -x include orig/maxim-gmsl-r36/max_des.c gmsl-r36-final/drivers/maxim-gmsl-r36/max_des.c
+--- orig/maxim-gmsl-r36/max_des.c	2026-10-13 06:24:40.187571494 +0000
++++ gmsl-r36-final/drivers/maxim-gmsl-r36/max_des.c	2026-10-13 09:46:08.111448230 +0000
+@@ -318,48 +318,128 @@
+ }
+ 
+ 
++static bool ser_rate_upgrade = true;
++module_param(ser_rate_upgrade, bool, 0644);
++MODULE_PARM_DESC(ser_rate_upgrade,
++		 "Switch serializers found at a lower GMSL2 rate to the highest rate (default: on)");
++
++/*
++ * A serializer strapped for 3 Gbps is only ever found at 3 Gbps: the search
++ * resets it (max_ser_reset), which restores its strapped rate. RAW10 carried
++ * as 16 bit needs ~2.9 Gbps per line, more than a 3 Gbps link carries, so the
++ * VI sees truncated lines (PIXEL_SHORT_LINE). Raise both ends to the target
++ * rate, retrain, and check the serializer still answers at its alias.
++ */
++static int max_des_upgrade_link_rate(struct max_des_priv *priv,
++				     struct max_des_link *link, u8 addr,
++				     int cur, int target)
++{
++	struct i2c_client *client;
++	struct regmap *regmap;
++	int ret;
++
++	client = i2c_new_dummy_device(priv->client->adapter, addr);
++	if (IS_ERR(client))
++		return PTR_ERR(client);
++
++	regmap = regmap_init_i2c(client, &max_ser_i2c_regmap);
++	if (IS_ERR(regmap)) {
++		ret = PTR_ERR(regmap);
++		goto out_client;
++	}
++
++	ret = priv->ops->select_links(priv, BIT(link->index));
++	if (ret)
++		goto out_regmap;
++
++	ret = max_ser_set_tx_rate(regmap, target == MAX_SERDES_GMSL_2_6GBPS);
++	if (ret)
++		goto out_regmap;
++
++	ret = priv->ops->set_link_version(priv, link, target);
++	if (!ret)
++		ret = max_ser_wait(client, regmap, addr);
++
++	if (ret) {
++		dev_warn(priv->dev,
++			 "Link %u: no lock after switching to the higher rate (%d), staying at the lower rate; "
++			 "the camera may need a power cycle\n", link->index, ret);
++		priv->ops->set_link_version(priv, link, cur);
++	} else {
++		dev_info(priv->dev, "Link %u: serializer switched to %s\n", link->index,
++			 target == MAX_SERDES_GMSL_2_6GBPS ? "6 Gbps" : "3 Gbps");
++	}
++
++out_regmap:
++	regmap_exit(regmap);
++out_client:
++	i2c_unregister_device(client);
++	return ret;
++}
++
+ static int max_des_ser_atr_attach_client(struct i2c_atr *atr, u32 chan_id,
+ 					 const struct i2c_client *client, u16 alias)
+ {
+ 	struct max_des_priv *priv = i2c_atr_get_driver_data(atr);
+ 	struct max_des_link *link = &priv->links[chan_id];
+-
+-	//NEW one for Dynamic
+ 	int min, max, i;
+-	int ret = 0;
++	int ret = -ENODEV;
+ 
+ 	if (link->ser_xlate_enabled) {
+ 		dev_err(priv->dev, "Serializer for link %u already bound\n", link->index);
+ 		return -EINVAL;
+ 	}
+-	//Added Dynamic
+-	 max_des_ser_find_version_range(priv, &min, &max);
+ 
+-    for (i = max; i >= min; i--) {
+-        if (!(priv->ops->versions & BIT(i)))
+-            continue;
+-
+-        if (priv->ops->set_link_version) {
+-            ret = priv->ops->set_link_version(priv, link, i);
+-            if (ret)
+-                continue;
+-        }
+-
+-        ret = max_des_init_link_ser_xlate(priv, link,
+-                                          client->addr, alias);
+-        if (!ret)
+-            break;
+-    }
+-
+-    if (ret)
+-        return ret;
+-
+-    link->version = i;
+-    link->ser_xlate_enabled = true;
+-    link->ser_xlate.src = alias;
+-    link->ser_xlate.dst = client->addr;
++	if (!priv->ops->versions || !priv->ops->set_link_version) {
++		/*
++		 * Deserializer has no dynamic link-rate support (e.g. MAX9296A):
++		 * a single attempt at whatever rate init_link configured.
++		 */
++		ret = max_des_init_link_ser_xlate(priv, link, client->addr, alias);
++		if (ret)
++			return ret;
++
++		i = MAX_SERDES_GMSL_2_6GBPS;
++	} else {
++		/* Try the fastest supported rate first, fall back to slower ones. */
++		max_des_ser_find_version_range(priv, &min, &max);
++
++		for (i = max; i >= min; i--) {
++			if (!(priv->ops->versions & BIT(i)))
++				continue;
++
++			ret = priv->ops->set_link_version(priv, link, i);
++			if (ret)
++				continue;
++
++			ret = max_des_init_link_ser_xlate(priv, link,
++							  client->addr, alias);
++			if (!ret)
++				break;
++		}
++
++		if (ret) {
++			dev_err(priv->dev,
++				"No serializer found on link %u at any rate: %d\n",
++				link->index, ret);
++			return ret;
++		}
++
++		if (i < max) {
++			dev_info(priv->dev, "Link %u: serializer found at %s\n", link->index,
++				 i == MAX_SERDES_GMSL_2_6GBPS ? "6 Gbps" : "3 Gbps");
++			if (ser_rate_upgrade &&
++			    !max_des_upgrade_link_rate(priv, link, alias, i, max))
++				i = max;
++		}
++	}
++
++	link->version = i;
++	link->ser_xlate_enabled = true;
++	link->ser_xlate.src = alias;
++	link->ser_xlate.dst = client->addr;
+ 
+-    return 0;
++	return 0;
+ }
+ 
+ static void max_des_ser_atr_detach_client(struct i2c_atr *atr, u32 chan_id,
+@@ -398,8 +478,18 @@
+ 
+ 	priv->atr = i2c_atr_new(priv->client->adapter, priv->dev,
+ 				&max_des_i2c_atr_ops, priv->ops->num_links);
+-	if (!priv->atr)
+-		return -ENOMEM;
++	if (IS_ERR_OR_NULL(priv->atr)) {
++		ret = priv->atr ? PTR_ERR(priv->atr) : -ENOMEM;
++		priv->atr = NULL;
++		dev_err(priv->dev, "Failed to create I2C ATR: %d\n", ret);
++		return ret;
++	}
++
++	/*
++	 * Serializers are ATRs too: their sensor aliases (i2c-alias-pool on
++	 * each serializer) are not clients of this ATR, so let them through.
++	 */
++	i2c_atr_set_flags(priv->atr, I2C_ATR_F_PASSTHROUGH);
+ 
+ 	i2c_atr_set_driver_data(priv->atr, priv);
+ 
+@@ -435,7 +525,14 @@
+ {
+ 	struct max_des_subdev_priv *sd_priv = v4l2_get_subdevdata(sd);
+ 
+-	if (format->pad == MAX_SER_SINK_PAD) {
++	/*
++	 * The deserializer forwards CSI-2 packets unchanged, so the frame size
++	 * is whatever was set on the source pad. The GMSL (sink) pad reports
++	 * the same size with the FIXED bus code.
++	 */
++	format->format = sd_priv->mbus_fmt;
++
++	if (format->pad == MAX_DES_SINK_PAD) {
+ 		format->format.code = MEDIA_BUS_FMT_FIXED;
+ 		return 0;
+ 	}
+@@ -477,7 +574,15 @@
+ 	if (!fmt)
+ 		return -EINVAL;
+ 
++	if (format->format.field == V4L2_FIELD_ANY)
++		format->format.field = V4L2_FIELD_NONE;
++
++	/* A TRY format must not touch the hardware or the active state. */
++	if (format->which == V4L2_SUBDEV_FORMAT_TRY)
++		return 0;
++
+ 	sd_priv->fmt = fmt;
++	sd_priv->mbus_fmt = format->format;
+ 
+ 	v4l2_ctrl_s_ctrl_int64(sd_priv->pixel_rate_ctrl,
+ 			       max_des_get_pixel_rate(sd_priv));
+@@ -945,7 +1050,7 @@
+ 	struct v4l2_fwnode_endpoint v4l2_ep = {
+ 		.bus_type = V4L2_MBUS_CSI2_DPHY
+ 	};
+-	struct v4l2_fwnode_bus_mipi_csi2 *mipi = &v4l2_ep.bus.mipi_csi2;
++	max_mipi_csi2_t *mipi = &v4l2_ep.bus.mipi_csi2;
+ 	struct fwnode_handle *ep;
+ 	u64 link_frequency;
+ 	unsigned int i;
+diff -ruN -x Makefile -x Kconfig -x README.md -x 'i2c-atr*' -x include orig/maxim-gmsl-r36/max_des.h gmsl-r36-final/drivers/maxim-gmsl-r36/max_des.h
+--- orig/maxim-gmsl-r36/max_des.h	2026-10-13 06:24:40.547571503 +0000
++++ gmsl-r36-final/drivers/maxim-gmsl-r36/max_des.h	2026-10-13 09:46:08.111712834 +0000
+@@ -19,8 +19,13 @@
+ /* TODO: remove */
+ #define MAX_DES_REMAPS_NUM		16
+ 
+-#define MAX_DES_SOURCE_PAD		0
+-#define MAX_DES_SINK_PAD		1
++/*
++ * Sink pad first: NVIDIA VI (tegra_channel_init_subdevices) walks the graph
++ * from NVCSI assuming pad[source - 1] is the sink, and uses the DT port
++ * number as the pad index. DT: port@0 = sink, port@1 = source.
++ */
++#define MAX_DES_SINK_PAD		0
++#define MAX_DES_SOURCE_PAD		1
+ #define MAX_DES_PAD_NUM			2
+ 
+ extern const struct regmap_config max_des_i2c_regmap;
+@@ -50,6 +55,8 @@
+ 
+ 	struct max_des_priv *priv;
+ 	const struct max_format *fmt;
++	/* Full format last set on the source pad (code, size, field, colorspace). */
++	struct v4l2_mbus_framefmt mbus_fmt;
+ 	const char *label;
+ 
+ 	struct media_pad pads[MAX_DES_PAD_NUM];
+@@ -95,7 +102,7 @@
+ struct max_des_phy {
+ 	unsigned int index;
+ 	s64 link_frequency;
+-	struct v4l2_mbus_config_mipi_csi2 mipi;
++	max_mipi_csi2_t mipi;
+ 	bool alt_mem_map8;
+ 	bool alt2_mem_map8;
+ 	bool alt_mem_map10;
+diff -ruN -x Makefile -x Kconfig -x README.md -x 'i2c-atr*' -x include orig/maxim-gmsl-r36/max_ser.c gmsl-r36-final/drivers/maxim-gmsl-r36/max_ser.c
+--- orig/maxim-gmsl-r36/max_ser.c	2026-10-13 06:24:40.335571498 +0000
++++ gmsl-r36-final/drivers/maxim-gmsl-r36/max_ser.c	2026-10-13 09:46:08.111946249 +0000
+@@ -5,10 +5,9 @@
+  * Copyright (C) 2023 Analog Devices Inc.
+  */
+ 
+-#include "max_ser.h"
+-
+ #include <linux/delay.h>
+ #include <linux/module.h>
++#include <linux/string.h>
+ 
+ #include "max_ser.h"
+ #include "max_serdes.h"
+@@ -78,7 +77,8 @@
+ 			break;
+ 	}
+ 
+-	WARN_ON(i == priv->num_i2c_xlates);
++	if (WARN_ON(i == priv->num_i2c_xlates))
++		return;
+ 
+ 	/* Starting from index + 1, copy index translation into index - 1. */
+ 	for (i++; i < priv->num_i2c_xlates; i++) {
+@@ -86,13 +86,11 @@
+ 		priv->i2c_xlates[i - 1].dst = priv->i2c_xlates[i].dst;
+ 	}
+ 
+-	/* Zero out last index translation. */
++	/* Decrease number of translations, then zero out the freed last slot. */
++	priv->num_i2c_xlates--;
+ 	priv->i2c_xlates[priv->num_i2c_xlates].src = 0;
+ 	priv->i2c_xlates[priv->num_i2c_xlates].dst = 0;
+ 
+-	/* Decrease number of translations. */
+-	priv->num_i2c_xlates--;
+-
+ 	priv->ops->init_i2c_xlate(priv);
+ }
+ 
+@@ -117,8 +115,13 @@
+ 
+ 	priv->atr = i2c_atr_new(priv->client->adapter, priv->dev,
+ 				&max_ser_i2c_atr_ops, 1);
+-	if (!priv->atr)
+-		return -ENOMEM;
++	if (IS_ERR_OR_NULL(priv->atr)) {
++		int ret = priv->atr ? PTR_ERR(priv->atr) : -ENOMEM;
++
++		priv->atr = NULL;
++		dev_err(priv->dev, "Failed to create I2C ATR: %d\n", ret);
++		return ret;
++	}
+ 
+ 	i2c_atr_set_driver_data(priv->atr, priv);
+ 
+@@ -229,6 +232,13 @@
+ {
+ 	struct max_ser_subdev_priv *sd_priv = v4l2_get_subdevdata(sd);
+ 
++	/*
++	 * The serializer forwards CSI-2 packets unchanged, so the frame size
++	 * is whatever was set on the sink pad. The GMSL (source) pad reports
++	 * the same size with the FIXED bus code.
++	 */
++	format->format = sd_priv->mbus_fmt;
++
+ 	if (format->pad == MAX_SER_SOURCE_PAD) {
+ 		format->format.code = MEDIA_BUS_FMT_FIXED;
+ 		return 0;
+@@ -259,7 +269,15 @@
+ 	if (!fmt)
+ 		return -EINVAL;
+ 
++	if (format->format.field == V4L2_FIELD_ANY)
++		format->format.field = V4L2_FIELD_NONE;
++
++	/* A TRY format must not touch the hardware or the active state. */
++	if (format->which == V4L2_SUBDEV_FORMAT_TRY)
++		return 0;
++
+ 	sd_priv->fmt = fmt;
++	sd_priv->mbus_fmt = format->format;
+ 
+ 	mutex_lock(&priv->lock);
+ 
+@@ -646,7 +664,7 @@
+ 	struct v4l2_fwnode_endpoint v4l2_ep = {
+ 		.bus_type = V4L2_MBUS_CSI2_DPHY
+ 	};
+-	struct v4l2_fwnode_bus_mipi_csi2 *mipi = &v4l2_ep.bus.mipi_csi2;
++	max_mipi_csi2_t *mipi = &v4l2_ep.bus.mipi_csi2;
+ 	struct fwnode_handle *ep, *remote_ep;
+ 	int ret;
+ 
+@@ -890,12 +908,32 @@
+ }
+ EXPORT_SYMBOL_GPL(max_ser_reset);
+ 
++/*
++ * GMSL2 serializer TX rate, REG1 (0x01) bits [3:2]: 1 = 3 Gbps, 2 = 6 Gbps
++ * (MAX96717 / MAX9295 family). Takes effect when the deserializer retrains
++ * the link at the same rate.
++ */
++int max_ser_set_tx_rate(struct regmap *regmap, bool gbps6)
++{
++	return regmap_update_bits(regmap, 0x01, GENMASK(3, 2),
++				  FIELD_PREP(GENMASK(3, 2), gbps6 ? 2 : 1));
++}
++EXPORT_SYMBOL_GPL(max_ser_set_tx_rate);
++
+ int max_ser_wait_for_multiple(struct i2c_client *client, struct regmap *regmap,
+ 			      u8 *addrs, unsigned int num_addrs)
+ {
+ 	unsigned int i, j, val;
+ 	int ret;
+ 
++	/*
++	 * Behind an I2C ATR, -ENXIO means the ATR has no alias mapped for this
++	 * client: the deserializer did not find a serializer on that GMSL link
++	 * (camera not connected). Retrying cannot help, so fail fast instead of
++	 * stalling the probe for a second per missing camera.
++	 */
++	bool behind_atr = client->adapter && strstr(client->adapter->name, "-atr-");
++
+ 	for (i = 0; i < 10; i++) {
+ 		for (j = 0; j < num_addrs; j++) {
+ 			client->addr = addrs[j];
+@@ -903,6 +941,12 @@
+ 			ret = regmap_read(regmap, 0x0, &val);
+ 			if (ret >= 0)
+ 				return 0;
++
++			if (behind_atr && ret == -ENXIO) {
++				dev_info(&client->dev,
++					 "No serializer mapped on this GMSL link (not connected?)\n");
++				return -ENODEV;
++			}
+ 		}
+ 
+ 		msleep(100);
+diff -ruN -x Makefile -x Kconfig -x README.md -x 'i2c-atr*' -x include orig/maxim-gmsl-r36/max_ser.h gmsl-r36-final/drivers/maxim-gmsl-r36/max_ser.h
+--- orig/maxim-gmsl-r36/max_ser.h	2026-10-13 06:24:40.715571507 +0000
++++ gmsl-r36-final/drivers/maxim-gmsl-r36/max_ser.h	2026-10-13 09:46:08.112941328 +0000
+@@ -15,8 +15,13 @@
+ #ifndef MAX_SER_H
+ #define MAX_SER_H
+ 
+-#define MAX_SER_SOURCE_PAD	0
+-#define MAX_SER_SINK_PAD	1
++/*
++ * Sink pad first: NVIDIA VI (tegra_channel_init_subdevices) walks the graph
++ * from NVCSI assuming pad[source - 1] is the sink, and uses the DT port
++ * number as the pad index. DT: port@0 = sink, port@1 = source.
++ */
++#define MAX_SER_SINK_PAD	0
++#define MAX_SER_SOURCE_PAD	1
+ #define MAX_SER_PAD_NUM		2
+ 
+ #define MAX_SER_MAX96717_DEV_ID			0xbf
+@@ -36,6 +41,8 @@
+ 
+ 	struct max_ser_priv *priv;
+ 	const struct max_format *fmt;
++	/* Full format last set on the sink pad (code, size, field, colorspace). */
++	struct v4l2_mbus_framefmt mbus_fmt;
+ 	const char *label;
+ 
+ 	struct media_pad pads[MAX_SER_PAD_NUM];
+@@ -47,7 +54,7 @@
+ 
+ struct max_ser_phy {
+ 	unsigned int index;
+-	struct v4l2_mbus_config_mipi_csi2 mipi;
++	max_mipi_csi2_t mipi;
+ 	bool bus_config_parsed;
+ 	bool enabled;
+ };
+@@ -118,6 +125,8 @@
+ 
+ int max_ser_reset(struct regmap *regmap);
+ 
++int max_ser_set_tx_rate(struct regmap *regmap, bool gbps6);
++
+ int max_ser_wait(struct i2c_client *client, struct regmap *regmap, u8 addr);
+ int max_ser_wait_for_multiple(struct i2c_client *client, struct regmap *regmap,
+ 			      u8 *addrs, unsigned int num_addrs);
+diff -ruN -x Makefile -x Kconfig -x README.md -x 'i2c-atr*' -x include orig/maxim-gmsl-r36/max_serdes.h gmsl-r36-final/drivers/maxim-gmsl-r36/max_serdes.h
+--- orig/maxim-gmsl-r36/max_serdes.h	2026-10-13 06:24:40.811571510 +0000
++++ gmsl-r36-final/drivers/maxim-gmsl-r36/max_serdes.h	2026-10-13 09:46:08.113648779 +0000
+@@ -1,27 +1,58 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /*
+  * Copyright (C) 2023 Analog Devices Inc.
++ *
++ * Kernel compatibility notes:
++ *   - Build-tested against Linux 5.15 (Jetson Linux R36.x, kernel-jammy-src).
++ *   - Version guards are kept so the same tree is intended to build on 5.10 (R35.x).
+  */
+ 
++#include <linux/bitfield.h>
++#include <linux/err.h>
++#include <linux/version.h>
++
++#include <media/v4l2-async.h>
+ #include <media/v4l2-fwnode.h>
+ #include <media/v4l2-subdev.h>
+ 
+ #ifndef MAX_SERDES_H
+ #define MAX_SERDES_H
+ 
++/*
++ * struct v4l2_subdev_state was introduced in 5.14. On older kernels the pad
++ * ops take struct v4l2_subdev_pad_config instead.
++ */
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0)
+ #define v4l2_subdev_state v4l2_subdev_pad_config
+ #define v4l2_subdev_alloc_state v4l2_subdev_alloc_pad_config
+ #define v4l2_subdev_free_state v4l2_subdev_free_pad_config
++#endif
+ 
++/* v4l2_async_nf_* names were introduced in 5.16. */
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 16, 0)
+ #define v4l2_async_nf_init v4l2_async_notifier_init
+ #define v4l2_async_nf_unregister v4l2_async_notifier_unregister
+ #define v4l2_async_nf_cleanup v4l2_async_notifier_cleanup
+ #define v4l2_async_subdev_nf_register v4l2_async_subdev_notifier_register
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 13, 0)
++/* Before 5.13 the helper took a struct size and returned v4l2_async_subdev. */
+ #define v4l2_async_nf_add_fwnode(notifier, fwnode, type)		\
+ 	((type *)v4l2_async_notifier_add_fwnode_subdev(notifier, fwnode, sizeof(type)))
++#else
++/* 5.13 - 5.15: same semantics, old name. */
++#define v4l2_async_nf_add_fwnode v4l2_async_notifier_add_fwnode_subdev
++#endif
++#endif
+ 
+-#define v4l2_mbus_config_mipi_csi2 v4l2_fwnode_bus_mipi_csi2
++/*
++ * The MIPI CSI-2 bus config struct was renamed from
++ * v4l2_fwnode_bus_mipi_csi2 to v4l2_mbus_config_mipi_csi2 in later kernels.
++ * Take the type straight from v4l2_fwnode_endpoint so it works everywhere.
++ */
++typedef typeof(((struct v4l2_fwnode_endpoint *)0)->bus.mipi_csi2) max_mipi_csi2_t;
+ 
++/* struct pingroup was added to <linux/pinctrl/pinctrl.h> in 6.0. */
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
+ struct pingroup {
+ 	const char *name;
+ 	const unsigned int *pins;
+@@ -34,7 +65,10 @@
+ 	.pins = _pins,				\
+ 	.npins = _npins,			\
+ }
++#endif
+ 
++/* struct pinfunction was added to <linux/pinctrl/pinctrl.h> in 6.3. */
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 3, 0)
+ struct pinfunction {
+ 	const char *name;
+ 	const char * const *groups;
+@@ -47,6 +81,7 @@
+ 		.groups = (_groups),			\
+ 		.ngroups = (_ngroups),			\
+ 	}
++#endif
+ 
+ #define MAX_SERDES_STREAMS_NUM     4
+ #define MAX_SERDES_VC_ID_NUM	   4

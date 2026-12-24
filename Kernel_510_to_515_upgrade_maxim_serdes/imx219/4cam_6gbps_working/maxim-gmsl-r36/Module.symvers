@@ -1,0 +1,21 @@
+0x0ee806e7	i2c_atr_add_adapter	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/i2c-atr	EXPORT_SYMBOL_GPL	I2C_ATR
+0x3ce1e113	max_des_probe	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0x8d15c81c	max_ser_wait_for_multiple	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0x9de91290	max_des_remove	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0x5e8ceda9	max_ser_reset	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0x94e1d25b	max_ser_change_address	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0x2f583d9d	max_ser_i2c_regmap	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0xa3de5fa6	max_ser_probe	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0xb7c00bf3	i2c_atr_set_flags	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/i2c-atr	EXPORT_SYMBOL_GPL	I2C_ATR
+0x86c4742b	i2c_atr_del_adapter	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/i2c-atr	EXPORT_SYMBOL_GPL	I2C_ATR
+0x456475bb	max_ser_remove	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0xaa7fc772	i2c_atr_new	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/i2c-atr	EXPORT_SYMBOL_GPL	I2C_ATR
+0x114649a5	max_ser_wait	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0x3aaefbd9	max_ser_set_tx_rate	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0x49996dad	max_format_by_code	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0x10319bac	i2c_atr_get_driver_data	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/i2c-atr	EXPORT_SYMBOL_GPL	I2C_ATR
+0x63109546	i2c_atr_set_driver_data	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/i2c-atr	EXPORT_SYMBOL_GPL	I2C_ATR
+0x958e5909	i2c_atr_delete	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/i2c-atr	EXPORT_SYMBOL_GPL	I2C_ATR
+0x780ecc55	max_format_by_dt	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0x6b59f183	max_format_by_index	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL_GPL	
+0x2dad744d	max_des_i2c_regmap	/home/jasminpoc/testing_jetson_gmsl/Linux_for_Tegra/source/kernel_out/maxim-gmsl-r36/max_serdes_all	EXPORT_SYMBOL	
