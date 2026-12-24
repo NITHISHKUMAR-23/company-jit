@@ -1,0 +1,99 @@
+pip3 install opencv-python mediapipe
+ 
+ 
+//
+import cv2
+
+import mediapipe as mp
+ 
+# Initialize MediaPipe Face Mesh
+
+mp_face_mesh = mp.solutions.face_mesh
+
+face_mesh = mp_face_mesh.FaceMesh(max_num_faces=1)
+ 
+# Open the camera (0 for first webcam)
+
+cap = cv2.VideoCapture(0)
+ 
+def aspect_ratio(landmarks, left_eye, right_eye):
+
+    # Computes the eye aspect ratio
+
+    ly = [landmarks[p] for p in left_eye]
+
+    ry = [landmarks[p] for p in right_eye]
+
+    # Example: difference between upper/lower eyelid points (y-values)
+
+    left_er = abs(ly[1].y - ly.y)
+
+    right_er = abs(ry[1].y - ry.y)
+
+    return (left_er + right_er) / 2
+ 
+# These are MediaPipe landmark indices for the left and right eye
+
+LEFT_EYE_IDXS = [33, 159, 133, 145, 153, 144]
+
+RIGHT_EYE_IDXS = [362, 386, 263, 374, 380, 373]
+ 
+sleep_counter = 0
+ 
+while True:
+
+    ret, frame = cap.read()
+
+    if not ret:
+
+        break
+ 
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+    results = face_mesh.process(rgb)
+ 
+    drowsy = False
+
+    if results.multi_face_landmarks:
+
+        # Get the landmarks for the first face detected
+
+        landmarks = results.multi_face_landmarks.landmark
+
+        er = aspect_ratio(landmarks, LEFT_EYE_IDXS, RIGHT_EYE_IDXS)
+
+        # Tune the threshold for your camera/face
+
+        if er < 0.025:  # Eyes closed (lower ER means eyes are closed)
+
+            sleep_counter += 1
+
+        else:
+
+            sleep_counter = 0
+
+        if sleep_counter > 25:  # Eyelids closed for 1s+ (25 frames at 25fps)
+
+            drowsy = True
+
+        cv2.putText(frame, f'Eye ratio: {er:.3f}', (30,30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0,255,0), 2)
+
+        if drowsy:
+
+            cv2.putText(frame, 'DROWSINESS WARNING!', (50,80), cv2.FONT_HERSHEY_DUPLEX, 1.2, (0,0,255), 3)
+ 
+    cv2.imshow('Drowsiness Monitor', frame)
+
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+
+        break
+ 
+cap.release()
+
+cv2.destroyAllWindows()
+
+//
+ 
+python3 drowsiness_detect.py
+
+ 

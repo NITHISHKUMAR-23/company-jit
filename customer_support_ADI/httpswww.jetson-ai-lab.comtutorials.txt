@@ -1,0 +1,1 @@
+https://www.jetson-ai-lab.com/tutorials/initial-setup-jetson-orin-nano/#7%EF%B8%8F%E2%83%A3-reboot-and-observe-firmware-update-to-3643

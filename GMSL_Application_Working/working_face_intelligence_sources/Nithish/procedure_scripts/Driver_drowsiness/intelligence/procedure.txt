@@ -1,0 +1,145 @@
+PS C:\Users\JIIN18490724> scp rpi@172.21.3.167:\home\rpi\Desktop\intelligence\test.raw D:\APP
+
+
+
+
+
+sudo apt-get update
+sudo apt-get upgrade
+sudo apt-get install python3-pip
+
+pip3 install opencv-python
+pip3 install numpy
+pip3 install dlib
+pip3 install imutils
+pip3 install scipy
+
+
+wget http://dlib.net/files/shape_predictor_68_face_landmarks.dat.bz2
+bunzip2 shape_predictor_68_face_landmarks.dat.bz2
+
+
+
+driver_behavior.py
+
+import cv2
+import dlib
+import numpy as np
+from scipy.spatial import distance as dist
+
+# Eye Aspect Ratio calculation
+def eye_aspect_ratio(eye):
+    A = dist.euclidean(eye[1], eye)
+    B = dist.euclidean(eye, eye)
+    C = dist.euclidean(eye, eye)
+    ear = (A + B) / (2.0 * C)
+    return ear
+
+# Head pose estimation function
+def get_head_pose(shape, size):
+    image_points = np.array([
+        (shape.part(30).x, shape.part(30).y),  # Nose tip
+        (shape.part(8).x, shape.part(8).y),    # Chin
+        (shape.part(36).x, shape.part(36).y),  # Left eye left corner
+        (shape.part(45).x, shape.part(45).y),  # Right eye right corner
+        (shape.part(48).x, shape.part(48).y),  # Left Mouth corner
+        (shape.part(54).x, shape.part(54).y)   # Right mouth corner
+    ], dtype="double")
+
+    model_points = np.array([
+        (0.0, 0.0, 0.0),             # Nose tip
+        (0.0, -330.0, -65.0),        # Chin
+        (-225.0, 170.0, -135.0),     # Left eye left corner
+        (225.0, 170.0, -135.0),      # Right eye right corner
+        (-150.0, -150.0, -125.0),    # Left Mouth corner
+        (150.0, -150.0, -125.0)      # Right mouth corner
+    ])
+
+    focal_length = size[1]
+    center = (size // 2, size // 2)
+    camera_matrix = np.array(
+        [[focal_length, 0, center],
+         [0, focal_length, center],
+         [0, 0, 1]], dtype="double"
+    )
+    dist_coeffs = np.zeros((4,1))  # Assuming no lens distortion
+
+    success, rotation_vector, translation_vector = cv2.solvePnP(model_points, image_points, camera_matrix, dist_coeffs)
+    rvec_matrix = cv2.Rodrigues(rotation_vector)
+    proj_matrix = np.hstack((rvec_matrix, translation_vector))
+    euler_angles = cv2.decomposeProjectionMatrix(proj_matrix)  # Yaw, Pitch, Roll
+
+    return euler_angles
+
+# Constants for EAR threshold and frames
+EAR_THRESH = 0.25
+EAR_CONSEC_FRAMES = 15
+
+# Initialize dlib's face detector and facial landmarks predictor
+detector = dlib.get_frontal_face_detector()
+predictor = dlib.shape_predictor("shape_predictor_68_face_landmarks.dat")
+
+# Grab indexes for left and right eyes from the 68 facial landmarks model
+(lStart, lEnd) = (42, 48)  # Right eye landmarks indices
+(rStart, rEnd) = (36, 42)  # Left eye landmarks indices
+
+cap = cv2.VideoCapture(14)  # Use SPI Camera or default camera
+
+COUNTER = 0  # Frame counter for eye closure
+ALARM_ON = False
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+    size = frame.shape
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+    faces = detector(gray, 0)
+    for face in faces:
+        shape = predictor(gray, face)
+
+        # Extract eye coordinates
+        leftEye = np.array([(shape.part(i).x, shape.part(i).y) for i in range(lStart, lEnd)])
+        rightEye = np.array([(shape.part(i).x, shape.part(i).y) for i in range(rStart, rEnd)])
+
+        leftEAR = eye_aspect_ratio(leftEye)
+        rightEAR = eye_aspect_ratio(rightEye)
+        ear = (leftEAR + rightEAR) / 2.0
+
+        # Draw eyes
+        cv2.polylines(frame, [leftEye], True, (0, 255, 0), 1)
+        cv2.polylines(frame, [rightEye], True, (0, 255, 0), 1)
+
+        # Check for drowsiness
+        if ear < EAR_THRESH:
+            COUNTER += 1
+            if COUNTER >= EAR_CONSEC_FRAMES:
+                if not ALARM_ON:
+                    ALARM_ON = True
+                    print("DROWSINESS ALERT!")
+                cv2.putText(frame, "DROWSINESS ALERT!", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+        else:
+            COUNTER = 0
+            ALARM_ON = False
+
+        # Head pose estimation
+        euler_angles = get_head_pose(shape, size)
+        yaw, pitch, roll = euler_angles.flatten()
+        cv2.putText(frame, f"Yaw: {int(yaw)} Pitch: {int(pitch)} Roll: {int(roll)}", (10, size[0]-10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
+
+        # Distraction alert if yaw angle is high (e.g., > 20 degrees)
+        if abs(yaw) > 20:
+            cv2.putText(frame, "DISTRACTION ALERT!", (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+            print("DISTRACTION ALERT!")
+
+    cv2.imshow("Driver Behavior Analysis", frame)
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+cap.release()
+cv2.destroyAllWindows()
+
+
+python3 driver_behavior.py
+
